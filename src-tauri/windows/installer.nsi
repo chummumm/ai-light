@@ -858,8 +858,9 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  ; Auto close this page for passive mode
+  ; A successful upgrade can advance directly to Finish.
   ${If} $PassiveMode = 1
+  ${OrIf} $InPlaceUpgrade = 1
     SetAutoClose true
   ${EndIf}
 SectionEnd
@@ -887,6 +888,9 @@ Function un.onInit
   !insertmacro MUI_UNGETLANGUAGE
 
   !insertmacro ReadExistingDirectory
+  ${If} $ExistingDirectory != ""
+    GetFullPathName $ExistingDirectory "$ExistingDirectory"
+  ${EndIf}
   GetFullPathName $0 "$INSTDIR"
   ${If} $ExistingDirectory == ""
   ${OrIf} $ExistingDirectory != $0

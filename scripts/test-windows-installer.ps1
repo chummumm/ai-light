@@ -27,6 +27,7 @@ function Run-Installer([string]$file, [string]$arguments) {
 function Invoke-UpgradeWizard {
     $process = Start-Process $setup -ArgumentList "/D=$other" -PassThru
     $clicked = $false
+    $advanced = $false
     $finished = $false
     $deadline = [datetime]::UtcNow.AddSeconds(100)
     $previous = ''
@@ -50,6 +51,9 @@ function Invoke-UpgradeWizard {
                 if ($action) {
                     foreach ($box in ($controls | Where-Object CheckBox)) { [InstallerDialog]::Uncheck($box.Handle) }
                     $finished = [InstallerDialog]::Click($action.Handle)
+                } elseif (-not $advanced -and $labels -match 'Installation Complete|安装完成|安装完毕|安装已完成') {
+                    $next = $buttons | Where-Object { $_.Text.Replace('&','') -match '^(Next|下一步)' } | Select-Object -First 1
+                    if ($next) { $advanced = [InstallerDialog]::Click($next.Handle) }
                 }
             }
             Start-Sleep -Milliseconds 350
