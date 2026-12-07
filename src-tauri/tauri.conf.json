@@ -24,6 +24,7 @@
     "windows": {
       "webviewInstallMode": {"type":"downloadBootstrapper","silent":true},
       "nsis": {
+        "template": "windows/installer.nsi",
         "installMode": "currentUser",
         "displayLanguageSelector": true,
         "languages": ["SimpChinese", "English"],
