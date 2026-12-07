@@ -124,6 +124,12 @@ jobs:
           $cliArgs = @('build', '--target', 'x86_64-pc-windows-msvc', '--bundles', 'nsis', '--config', 'src-tauri/tauri.licenses.conf.json', '--', '--locked')
           & node $cli @cliArgs
           if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
+      - name: Exercise the installer against the published 0.3.7 on Windows
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe)
+          if ($setup.Count -ne 1) { throw 'Expected one candidate installer' }
+          ./scripts/test-windows-installer.ps1 -Setup $setup[0].FullName
       - name: Collect only this build's installer
         env:
           VERSION: ${{ needs.prepare.outputs.version }}

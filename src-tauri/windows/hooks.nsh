@@ -1,4 +1,9 @@
-; User preferences are retained; remove only our own login entry.
-!macro NSIS_HOOK_PREUNINSTALL
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AILightRust"
+; The user can cancel the running-app prompt before removal starts.
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode != 1
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AILightRust"
+    ${If} $0 == '"$INSTDIR\${MAINBINARYNAME}.exe" --background'
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AILightRust"
+    ${EndIf}
+  ${EndIf}
 !macroend

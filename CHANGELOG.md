@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.9 — Windows installer upgrades in place
+
+- First-time installs offer a directory picker. Upgrades show the installed and new versions and update the registered location.
+- Same-version maintenance uses the registered uninstaller. Cancelling removal preserves login startup, and new installs remember the chosen Start Menu folder.
+
 ## 0.3.8 — Preserve breathing phase
 
 - Remove the 0.3.7 periodic LED reassertion and missing-ACK retry policy. Repeating a breathing command restarts the device's effect; confirmed and unconfirmed attempts now remain quiet while the effective target is unchanged.
