@@ -9,10 +9,10 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('AILight-' + [guid]::NewGuid())
 $target = Join-Path $root '程序 Files'
 $other = Join-Path $root 'Other'
 [IO.Directory]::CreateDirectory($root) | Out-Null
-$priorName = 'AI-Light-0.3.7-windows-x64-setup.exe'
+$priorName = 'AI-Light-0.3.8-windows-x64-setup.exe'
 $prior = Join-Path $root $priorName
-Invoke-WebRequest "https://github.com/chummumm/ai-light/releases/download/v0.3.7/$priorName" -OutFile $prior
-if ((Get-FileHash $prior).Hash -ne '9c5c6920dc70fc33c125b74cfdd99e76a8e23a7bb36b701e4cede2c8bc94907d') {
+Invoke-WebRequest "https://github.com/chummumm/ai-light/releases/download/v0.3.8/$priorName" -OutFile $prior
+if ((Get-FileHash $prior).Hash -ne '002c630d5228a797802c0fdc243b79bef2221c39df72f1f87fc6a9acec98a704') {
     throw 'Published baseline checksum mismatch.'
 }
 
@@ -68,7 +68,7 @@ function Invoke-UpgradeWizard {
 
 if ((Run-Installer $prior "/S /D=$target") -ne 0) { throw 'Published baseline install failed.' }
 $old = Get-ItemProperty -LiteralPath $registration
-if ($old.DisplayVersion -ne '0.3.7' -or $old.InstallLocation.Trim('"') -ne $target) { throw 'Baseline path/version mismatch.' }
+if ($old.DisplayVersion -ne '0.3.8' -or $old.InstallLocation.Trim('"') -ne $target) { throw 'Baseline path/version mismatch.' }
 $marker = Join-Path $target 'user-file.txt'
 [IO.File]::WriteAllText($marker, 'keep')
 $startup = '"' + (Join-Path $target $old.MainBinaryName) + '" --background'
@@ -76,7 +76,7 @@ if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -Force | Out
 Set-ItemProperty -LiteralPath $runKey -Name AILightRust -Value $startup
 Invoke-UpgradeWizard
 $installed = Get-ItemProperty -LiteralPath $registration
-if ($installed.DisplayVersion -eq '0.3.7' -or $installed.InstallLocation.Trim('"') -ne $target -or
+if ($installed.DisplayVersion -eq '0.3.8' -or $installed.InstallLocation.Trim('"') -ne $target -or
     $installed.UninstallString -ne $old.UninstallString -or (Test-Path -LiteralPath $other) -or
     (Get-ItemPropertyValue $runKey AILightRust) -ne $startup) { throw 'Upgrade changed the installation identity or preferences.' }
 
