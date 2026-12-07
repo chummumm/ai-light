@@ -22,49 +22,40 @@ function Run-Installer([string]$file, [string]$arguments) {
     $process.ExitCode
 }
 
+. (Join-Path $PSScriptRoot 'installer-dialog.ps1')
+
 function Invoke-UpgradeWizard {
-    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-    $process = Start-Process $Setup -ArgumentList "/D=$other" -PassThru
-    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
-    $filter = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
-    $upgraded = $false
-    $deadline = [datetime]::UtcNow.AddSeconds(90)
-    $labels = @()
+    $process = Start-Process $setup -ArgumentList "/D=$other" -PassThru
+    $clicked = $false
+    $finished = $false
+    $deadline = [datetime]::UtcNow.AddSeconds(100)
+    $previous = ''
     try {
         while (-not $process.HasExited -and [datetime]::UtcNow -lt $deadline) {
-            Start-Sleep -Milliseconds 200
-            foreach ($window in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $filter)) {
-                $items = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-                    [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { -not $_.Current.IsOffscreen })
-                $labels = @($items | ForEach-Object { $_.Current.Name })
-                $buttons = @($items | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button })
-                $button = $null
-                if (-not $upgraded -and $labels -contains $target) {
-                    $button = $buttons | Where-Object { $_.Current.Name -match '^(Upgrade$|升级)' } | Select-Object -First 1
-                    if (-not $button -or ($items | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit })) {
-                        throw 'Upgrade location was editable or upgrade action was missing.'
-                    }
-                    $upgraded = $true
-                } elseif ($upgraded) {
-                    $button = $buttons | Where-Object { $_.Current.Name -match '^(Finish$|完成)' } | Select-Object -First 1
-                    if ($button) {
-                        foreach ($box in ($items | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox })) {
-                            $toggle = $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-                            if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
-                        }
-                    }
-                } elseif ($items | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox }) {
-                    $button = $buttons | Where-Object { $_.Current.Name -match '^(OK$|确定)' } | Select-Object -First 1
+            $controls = @(Get-InstallerControls $process.Id)
+            $buttons = @($controls | Where-Object { $_.ClassName -like '*Button' })
+            $labels = ($controls | Where-Object Text | ForEach-Object { $_.Text }) -join ' | '
+            if ($labels -and $labels -ne $previous) {
+                Write-Host ('Wizard: ' + $labels.Substring(0, [Math]::Min(700, $labels.Length)))
+                $previous = $labels
+            }
+            if (-not $clicked) {
+                $action = $buttons | Where-Object { $_.Text.Replace('&','') -match '^(Upgrade$|升级)' } | Select-Object -First 1
+                if ($action -and $labels.IndexOf($target, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    if ($controls | Where-Object Editable) { throw 'The existing location is editable.' }
+                    $clicked = [InstallerDialog]::Click($action.Handle)
                 }
-                if ($button -and $button.Current.IsEnabled) {
-                    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                    break
+            } elseif (-not $finished) {
+                $action = $buttons | Where-Object { $_.Text.Replace('&','') -match '^(Finish$|完成)' } | Select-Object -First 1
+                if ($action) {
+                    foreach ($box in ($controls | Where-Object CheckBox)) { [InstallerDialog]::Uncheck($box.Handle) }
+                    $finished = [InstallerDialog]::Click($action.Handle)
                 }
             }
+            Start-Sleep -Milliseconds 350
         }
-        if (-not $upgraded -or -not $process.HasExited -or $process.ExitCode -ne 0) {
-            throw "Upgrade wizard did not finish. Visible controls: $($labels -join ', ')"
+        if (-not $clicked -or -not $process.HasExited -or $process.ExitCode -ne 0) {
+            throw "Upgrade wizard did not finish. Update clicked: $clicked. Finish clicked: $finished. Last page: $previous"
         }
     } finally {
         if (-not $process.HasExited) { $process.Kill($true) }

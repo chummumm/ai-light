@@ -592,13 +592,19 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  !insertmacro SetContext
+  !insertmacro ReadExistingDirectory
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
-    !insertmacro MUI_LANGDLL_DISPLAY
+    ${If} $ExistingDirectory == ""
+      !insertmacro MUI_LANGDLL_DISPLAY
+    ${Else}
+      ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
+      ${If} $0 != ""
+        StrCpy $LANGUAGE $0
+      ${EndIf}
+    ${EndIf}
   !endif
 
-  !insertmacro SetContext
-
-  !insertmacro ReadExistingDirectory
   ${If} $ExistingDirectory != ""
     StrCpy $INSTDIR $ExistingDirectory
     ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
