@@ -561,7 +561,15 @@ FunctionEnd
 
 !macro DefineMachinePathCheck PREFIX
 Function ${PREFIX}CheckMachinePath
-  GetFullPathName $0 "$INSTDIR"
+  ; The directory may not exist yet, so resolve its absolute spelling without
+  ; asking NSIS's GetFullPathName to look up an existing filesystem entry.
+  System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i .r2'
+  ${If} $2 = 0
+  ${OrIf} $2 >= ${NSIS_MAX_STRLEN}
+    MessageBox MB_OK|MB_ICONSTOP "$(invalidMachinePath)" /SD IDOK
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
   ${GetRoot} "$0" $1
   StrCpy $1 "$1\"
   System::Call 'kernel32::GetDriveTypeW(w r1) i .r2'
@@ -569,9 +577,9 @@ Function ${PREFIX}CheckMachinePath
   ${AndIf} $0 != $1
     ${Do}
       System::Call 'kernel32::GetFileAttributesW(w r0) i .r2'
-      ${If} $2 != -1
+      ${If} $2 <> -1
         IntOp $2 $2 & 0x410
-        ${If} $2 != 0x10
+        ${If} $2 <> 0x10
           ${ExitDo}
         ${EndIf}
       ${EndIf}
@@ -585,7 +593,7 @@ Function ${PREFIX}CheckMachinePath
     ${Loop}
   ${EndIf}
   MessageBox MB_OK|MB_ICONSTOP "$(invalidMachinePath)" /SD IDOK
-  SetErrorLevel 1
+  SetErrorLevel 2
   Abort
 FunctionEnd
 !macroend
