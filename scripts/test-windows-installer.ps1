@@ -1,5 +1,20 @@
 param([Parameter(Mandatory)][string]$Setup, [string]$LegacyBaseline)
 $ErrorActionPreference = 'Stop'
+if ($LegacyBaseline) {
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'The per-user fixture requires a standard user.'
+    }
+    # A process launched with alternate credentials can inherit the runner's
+    # environment. Locate and use the loaded profile of the fixture account.
+    $env:LOCALAPPDATA = [Environment]::GetFolderPath(
+        [Environment+SpecialFolder]::LocalApplicationData, [Environment+SpecialFolderOption]::Create)
+    if (-not $env:LOCALAPPDATA) { throw 'The per-user fixture profile was not loaded.' }
+    $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
+    $env:TMP = $env:TEMP
+    $env:TMPDIR = $env:TEMP
+    [IO.Directory]::CreateDirectory($env:TEMP) | Out-Null
+}
 $registration = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AI Light'
 $userRegistration = $registration.Replace('HKLM:', 'HKCU:')
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -49,6 +64,7 @@ function Remove-TestInstallation([string]$key) {
 if ($LegacyBaseline) {
     try {
         if ((Run-Installer $LegacyBaseline "/S /D=$target") -ne 0) { throw 'Published per-user install failed.' }
+        Write-Host 'Published per-user installation verified.'
         try {
             if ((Run-Installer $Setup "/S /D=$other") -ne 0) { throw 'Per-user update failed.' }
             $legacy = Get-ItemProperty -LiteralPath $userRegistration
@@ -59,12 +75,13 @@ if ($LegacyBaseline) {
         } finally {
             Remove-TestInstallation $userRegistration
         }
+        Write-Host 'Published per-user upgrade and uninstall verified.'
         exit 0
     } catch {
         Write-Error -ErrorAction Continue $_
         exit 1
     } finally {
-        [IO.Directory]::Delete($root)
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Continue
     }
 }
 
@@ -189,8 +206,11 @@ try {
     Copy-Item -LiteralPath $Setup -Destination $candidate
     $credential = [pscredential]::new("$env:COMPUTERNAME\$user", $password)
     $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$worker`" -Setup `"$candidate`" -LegacyBaseline `"$prior`""
-    $process = Start-Process (Get-Process -Id $PID).Path -ArgumentList $arguments -WorkingDirectory $fixtureRoot -Credential $credential -LoadUserProfile -PassThru
+    $stdout = Join-Path $fixtureRoot 'legacy-stdout.log'
+    $stderr = Join-Path $fixtureRoot 'legacy-stderr.log'
+    $process = Start-Process (Get-Process -Id $PID).Path -ArgumentList $arguments -WorkingDirectory $fixtureRoot -Credential $credential -LoadUserProfile -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     if (-not $process.WaitForExit(180000)) { $process.Kill($true); throw 'Per-user installer test timed out.' }
+    Get-Content -LiteralPath $stdout, $stderr | Write-Host
     if ($process.ExitCode -ne 0) { throw "Per-user installer test failed with exit code $($process.ExitCode)." }
 } finally {
     if ($account) { Remove-LocalUser -InputObject $account }
