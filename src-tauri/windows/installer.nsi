@@ -103,6 +103,7 @@ Var ExistingDirectory
 Var ExistingVersion
 Var InPlaceUpgrade
 Var MachineInstall
+Var UninstallDirectory
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -512,11 +513,22 @@ LangString invalidMachinePath ${LANG_ENGLISH} "Choose an application directory o
 
 ; Released NSIS packages record a quoted InstallLocation. The publisher key
 ; can survive an uninstall, so it alone cannot identify an active installation.
-!macro ReadExistingDirectory
-  ReadRegStr $ExistingDirectory SHCTX "${UNINSTKEY}" "InstallLocation"
+!macro ReadExistingDirectory ROOT
+  ReadRegStr $ExistingDirectory ${ROOT} "${UNINSTKEY}" "InstallLocation"
   StrCpy $0 $ExistingDirectory 1
   ${If} $0 == '"'
     StrCpy $ExistingDirectory $ExistingDirectory -1 1
+  ${EndIf}
+!macroend
+
+!macro NormalizeUninstallDirectory DIRECTORY
+  ; NSIS's temporary uninstaller appends a slash to its _?= directory.
+  StrCpy $0 ${DIRECTORY} 1 -1
+  ${If} $0 == "\"
+    StrCpy ${DIRECTORY} ${DIRECTORY} -1
+  ${EndIf}
+  ${If} ${DIRECTORY} != ""
+    GetFullPathName ${DIRECTORY} "${DIRECTORY}"
   ${EndIf}
 !macroend
 
@@ -582,11 +594,11 @@ FunctionEnd
 
 Function InitializeInstallScope
   !insertmacro SetContext
-  !insertmacro ReadExistingDirectory
+  !insertmacro ReadExistingDirectory HKLM
   System::Call 'shell32::IsUserAnAdmin() i .r5'
   ${If} $ExistingDirectory == ""
     SetShellVarContext current
-    !insertmacro ReadExistingDirectory
+    !insertmacro ReadExistingDirectory HKCU
     ${If} $ExistingDirectory != ""
       ${If} $5 != 0
         MessageBox MB_OK|MB_ICONSTOP "$(legacyUserRequired)" /SD IDOK
@@ -923,28 +935,26 @@ FunctionEnd
 
 Function un.onInit
   !insertmacro SetContext
-  !insertmacro ReadExistingDirectory
-  ${If} $ExistingDirectory != ""
-    GetFullPathName $ExistingDirectory "$ExistingDirectory"
-  ${EndIf}
-  GetFullPathName $0 "$INSTDIR"
-  ${If} $ExistingDirectory == $0
+  !insertmacro MUI_UNGETLANGUAGE
+  StrCpy $UninstallDirectory "$INSTDIR"
+  !insertmacro NormalizeUninstallDirectory $UninstallDirectory
+  !insertmacro ReadExistingDirectory HKLM
+  !insertmacro NormalizeUninstallDirectory $ExistingDirectory
+  ${If} $UninstallDirectory != ""
+  ${AndIf} $ExistingDirectory == $UninstallDirectory
     StrCpy $MachineInstall 1
   ${Else}
     SetShellVarContext current
-    !insertmacro ReadExistingDirectory
-    ${If} $ExistingDirectory != ""
-      GetFullPathName $ExistingDirectory "$ExistingDirectory"
-    ${EndIf}
-    GetFullPathName $0 "$INSTDIR"
+    !insertmacro ReadExistingDirectory HKCU
+    !insertmacro NormalizeUninstallDirectory $ExistingDirectory
   ${EndIf}
-  !insertmacro MUI_UNGETLANGUAGE
   ${If} $ExistingDirectory == ""
-  ${OrIf} $ExistingDirectory != $0
+  ${OrIf} $ExistingDirectory != $UninstallDirectory
     MessageBox MB_OK|MB_ICONSTOP "$(wrongUninstaller)" /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel 3
     Abort
   ${EndIf}
+  StrCpy $INSTDIR $UninstallDirectory
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
@@ -1051,7 +1061,11 @@ Section Uninstall
   ${EndIf}
 
   ; Remove registry information for add/remove programs
-  DeleteRegKey SHCTX "${UNINSTKEY}"
+  ${If} $MachineInstall == 1
+    DeleteRegKey HKLM "${UNINSTKEY}"
+  ${Else}
+    DeleteRegKey HKCU "${UNINSTKEY}"
+  ${EndIf}
 
   ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
   ; This ensures the program does not launch automatically after uninstallation if it exists.

@@ -29,7 +29,20 @@ function Remove-TestInstallation([string]$key) {
         Start-Sleep -Milliseconds 200
     }
     if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $uninstaller)) {
-        throw 'Registered uninstall did not finish.'
+        $registered = Test-Path -LiteralPath $key
+        $binaryPresent = Test-Path -LiteralPath (Join-Path (Split-Path -Parent $uninstaller) $record.MainBinaryName)
+        $uninstallerPresent = Test-Path -LiteralPath $uninstaller
+        $diagnosticCode = 'unavailable'
+        if ($uninstallerPresent) {
+            $workerCopy = Join-Path $root 'diagnose-uninstall.exe'
+            Copy-Item -LiteralPath $uninstaller -Destination $workerCopy
+            try {
+                $diagnosticCode = Run-Installer $workerCopy ("/S _?=" + (Split-Path -Parent $uninstaller))
+            } finally {
+                Remove-Item -LiteralPath $workerCopy -Force
+            }
+        }
+        throw "Registered uninstall did not finish. Key=$key Registration=$registered Binary=$binaryPresent Uninstaller=$uninstallerPresent WorkerExit=$diagnosticCode"
     }
 }
 
@@ -106,6 +119,7 @@ try {
     if ($default.InstallLocation.Trim('"') -ne $defaultTarget -or
         -not (Test-Path -LiteralPath (Join-Path $defaultTarget $default.MainBinaryName)) -or
         (Test-Path -LiteralPath $userRegistration)) { throw 'Incorrect default path or installation scope.' }
+    Write-Host 'Default machine installation verified.'
 } finally {
     Remove-TestInstallation $registration
 }
