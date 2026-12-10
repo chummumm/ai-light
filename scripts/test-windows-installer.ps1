@@ -1,15 +1,17 @@
 param([Parameter(Mandatory)][string]$Setup, [string]$LegacyBaseline)
 $ErrorActionPreference = 'Stop'
 if ($LegacyBaseline) {
-    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
     if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'The per-user fixture requires a standard user.'
     }
-    # A process launched with alternate credentials can inherit the runner's
-    # environment. Locate and use the loaded profile of the fixture account.
-    $env:LOCALAPPDATA = [Environment]::GetFolderPath(
-        [Environment+SpecialFolder]::LocalApplicationData, [Environment+SpecialFolderOption]::Create)
-    if (-not $env:LOCALAPPDATA) { throw 'The per-user fixture profile was not loaded.' }
+    # Windows shell folders can expand the runner's inherited USERPROFILE.
+    # Read the profile assigned to the process token by -LoadUserProfile.
+    $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($identity.User.Value)"
+    $env:USERPROFILE = Get-ItemPropertyValue -LiteralPath $profileKey -Name ProfileImagePath
+    $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+    $env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
     $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
     $env:TMP = $env:TEMP
     $env:TMPDIR = $env:TEMP
