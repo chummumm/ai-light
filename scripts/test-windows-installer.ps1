@@ -1,25 +1,58 @@
-param([Parameter(Mandatory)][string]$Setup)
+param([Parameter(Mandatory)][string]$Setup, [string]$LegacyBaseline)
 $ErrorActionPreference = 'Stop'
-$registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AI Light'
+$registration = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AI Light'
+$userRegistration = $registration.Replace('HKLM:', 'HKCU:')
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-if ((Test-Path -LiteralPath $registration) -or (Get-ItemProperty $runKey -Name AILightRust -ErrorAction SilentlyContinue)) {
+if ((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $userRegistration) -or
+    (Get-ItemProperty $runKey -Name AILightRust -ErrorAction SilentlyContinue)) {
     throw 'Run with a disposable user without an AI Light installation.'
 }
+$expectedVersion = '0.3.10'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('AILight-' + [guid]::NewGuid())
 $target = Join-Path $root '程序 Files'
 $other = Join-Path $root 'Other'
 [IO.Directory]::CreateDirectory($root) | Out-Null
-$priorName = 'AI-Light-0.3.8-windows-x64-setup.exe'
-$prior = Join-Path $root $priorName
-Invoke-WebRequest "https://github.com/chummumm/ai-light/releases/download/v0.3.8/$priorName" -OutFile $prior
-if ((Get-FileHash $prior).Hash -ne '002c630d5228a797802c0fdc243b79bef2221c39df72f1f87fc6a9acec98a704') {
-    throw 'Published baseline checksum mismatch.'
-}
 
 function Run-Installer([string]$file, [string]$arguments) {
     $process = Start-Process $file -ArgumentList $arguments -PassThru
     if (-not $process.WaitForExit(90000)) { $process.Kill($true); throw "Installer timed out: $file" }
     $process.ExitCode
+}
+
+function Remove-TestInstallation([string]$key) {
+    $record = Get-ItemProperty -LiteralPath $key
+    $uninstaller = $record.UninstallString.Trim('"')
+    if ((Run-Installer $uninstaller '/S') -ne 0) { throw 'Registered uninstall failed.' }
+    $deadline = [datetime]::UtcNow.AddSeconds(45)
+    while (((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $uninstaller)) -and
+           [datetime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 200
+    }
+    if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $uninstaller)) {
+        throw 'Registered uninstall did not finish.'
+    }
+}
+
+if ($LegacyBaseline) {
+    try {
+        if ((Run-Installer $LegacyBaseline "/S /D=$target") -ne 0) { throw 'Published per-user install failed.' }
+        try {
+            if ((Run-Installer $Setup "/S /D=$other") -ne 0) { throw 'Per-user update failed.' }
+            $legacy = Get-ItemProperty -LiteralPath $userRegistration
+            if ($legacy.DisplayVersion -ne $expectedVersion -or $legacy.InstallLocation.Trim('"') -ne $target -or
+                (Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $other)) {
+                throw 'Per-user update changed the scope or directory.'
+            }
+        } finally {
+            Remove-TestInstallation $userRegistration
+        }
+        exit 0
+    } catch {
+        Write-Error -ErrorAction Continue $_
+        exit 1
+    } finally {
+        [IO.Directory]::Delete($root)
+    }
 }
 
 . (Join-Path $PSScriptRoot 'installer-dialog.ps1')
@@ -66,9 +99,24 @@ function Invoke-UpgradeWizard {
     }
 }
 
-if ((Run-Installer $prior "/S /D=$target") -ne 0) { throw 'Published baseline install failed.' }
+$defaultTarget = Join-Path $env:ProgramFiles 'AI Light'
+if ((Run-Installer $Setup '/S') -ne 0) { throw 'Default machine install failed.' }
+try {
+    $default = Get-ItemProperty -LiteralPath $registration
+    if ($default.InstallLocation.Trim('"') -ne $defaultTarget -or
+        -not (Test-Path -LiteralPath (Join-Path $defaultTarget $default.MainBinaryName)) -or
+        (Test-Path -LiteralPath $userRegistration)) { throw 'Incorrect default path or installation scope.' }
+} finally {
+    Remove-TestInstallation $registration
+}
+
+[IO.Directory]::CreateDirectory($target) | Out-Null
+if ((Run-Installer $Setup "/S /D=$target") -ne 0) { throw 'Custom machine install failed.' }
 $old = Get-ItemProperty -LiteralPath $registration
-if ($old.DisplayVersion -ne '0.3.8' -or $old.InstallLocation.Trim('"') -ne $target) { throw 'Baseline path/version mismatch.' }
+if ($old.DisplayVersion -ne $expectedVersion -or $old.InstallLocation.Trim('"') -ne $target) { throw 'Custom machine path/version mismatch.' }
+# There is no prior machine-scope release. Exercise its upgrade wizard using
+# the new installer and a lower version in the otherwise real registration.
+Set-ItemProperty -LiteralPath $registration -Name DisplayVersion -Value '0.3.9'
 $marker = Join-Path $target 'user-file.txt'
 [IO.File]::WriteAllText($marker, 'keep')
 $startup = '"' + (Join-Path $target $old.MainBinaryName) + '" --background'
@@ -76,7 +124,7 @@ if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -Force | Out
 Set-ItemProperty -LiteralPath $runKey -Name AILightRust -Value $startup
 Invoke-UpgradeWizard
 $installed = Get-ItemProperty -LiteralPath $registration
-if ($installed.DisplayVersion -eq '0.3.8' -or $installed.InstallLocation.Trim('"') -ne $target -or
+if ($installed.DisplayVersion -ne $expectedVersion -or $installed.InstallLocation.Trim('"') -ne $target -or
     $installed.UninstallString -ne $old.UninstallString -or (Test-Path -LiteralPath $other) -or
     (Get-ItemPropertyValue $runKey AILightRust) -ne $startup) { throw 'Upgrade changed the installation identity or preferences.' }
 
@@ -99,9 +147,39 @@ if ((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath (Join-Pat
     throw 'Uninstall did not remove the installed copy and preserve the user file.'
 }
 [IO.File]::Delete($copy)
-[IO.File]::Delete($prior)
 [IO.File]::Delete($marker)
 [IO.Directory]::Delete($target)
 [IO.Directory]::Delete($other)
 [IO.Directory]::Delete($root)
-Write-Host 'Published install, interactive in-place upgrade and registered uninstall passed.'
+
+# Exercise the old per-user branch with a real non-administrator token.
+$fixtureRoot = Join-Path $env:ProgramData ('AILight-Test-' + [guid]::NewGuid())
+[IO.Directory]::CreateDirectory($fixtureRoot) | Out-Null
+$user = 'ailight-' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+$password = ConvertTo-SecureString ('T1a!' + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
+$account = $null
+try {
+    $account = New-LocalUser -Name $user -Password $password
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
+    & icacls.exe $fixtureRoot /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not grant read access to the test fixture.' }
+    $priorName = 'AI-Light-0.3.9-windows-x64-setup.exe'
+    $prior = Join-Path $fixtureRoot $priorName
+    Invoke-WebRequest "https://github.com/chummumm/ai-light/releases/download/v0.3.9/$priorName" -OutFile $prior
+    if ((Get-FileHash $prior).Hash -ne '09e8660863c5ee05ffb6c602f776eb932e7eb41efe59d4b73c1161a35ee80c31') {
+        throw 'Published baseline checksum mismatch.'
+    }
+    $worker = Join-Path $fixtureRoot 'test-installer.ps1'
+    $candidate = Join-Path $fixtureRoot 'candidate.exe'
+    Copy-Item -LiteralPath $PSCommandPath -Destination $worker
+    Copy-Item -LiteralPath $Setup -Destination $candidate
+    $credential = [pscredential]::new("$env:COMPUTERNAME\$user", $password)
+    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$worker`" -Setup `"$candidate`" -LegacyBaseline `"$prior`""
+    $process = Start-Process (Get-Process -Id $PID).Path -ArgumentList $arguments -WorkingDirectory $fixtureRoot -Credential $credential -LoadUserProfile -PassThru
+    if (-not $process.WaitForExit(180000)) { $process.Kill($true); throw 'Per-user installer test timed out.' }
+    if ($process.ExitCode -ne 0) { throw "Per-user installer test failed with exit code $($process.ExitCode)." }
+} finally {
+    if ($account) { Remove-LocalUser -InputObject $account }
+    Remove-Item -LiteralPath $fixtureRoot -Recurse -Force
+}
+Write-Host 'Default Program Files, custom machine install, interactive in-place upgrade, uninstall and published per-user upgrade passed.'

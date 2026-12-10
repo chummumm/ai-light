@@ -57,7 +57,7 @@ Codex → Rust hook / notify → 本地状态 → Rust relay ──HTTP──→
 ### Windows
 
 1. 在 Windows 蓝牙设置中配对并打开兼容灯。
-2. 从 [Releases](https://github.com/chummumm/ai-light/releases) 下载 `AI-Light-<版本>-windows-x64-setup.exe`，核对校验后安装。
+2. 从 [Releases](https://github.com/chummumm/ai-light/releases) 下载 `AI-Light-<版本>-windows-x64-setup.exe`，核对校验后安装。首次安装请求管理员授权，默认目录为 `C:\Program Files\AI Light`。已有安装沿用原目录。
 3. 在「设备与电池」确认目标；在主页测试灯光，等待有效电量后再试听。
 4. 在「Codex 接入」填写 Ubuntu 能访问到的 Windows 宿主机 IP，导出 `client.json`。这个文件包含访问密钥，不要公开。
 

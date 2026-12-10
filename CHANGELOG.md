@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.10 — Install to Program Files by default
+
+- New Windows installations request administrator approval and use Program Files by default, with a custom local directory available.
+- Existing installations keep their registered directory and scope when updated.
+
 ## 0.3.9 — Windows installer upgrades in place
 
 - First-time installs offer a directory picker. Upgrades show the installed and new versions and update the registered location.

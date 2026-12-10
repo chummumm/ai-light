@@ -102,6 +102,7 @@ Var OldMainBinaryName
 Var ExistingDirectory
 Var ExistingVersion
 Var InPlaceUpgrade
+Var MachineInstall
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -128,31 +129,9 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !uninstfinalize '${UNINSTALLERSIGNCOMMAND}'
 !endif
 
-; Handle install mode, `perUser`, `perMachine` or `both`
-!if "${INSTALLMODE}" == "perMachine"
-  RequestExecutionLevel admin
-!endif
-
-!if "${INSTALLMODE}" == "currentUser"
-  RequestExecutionLevel user
-!endif
-
-!if "${INSTALLMODE}" == "both"
-  !define MULTIUSER_MUI
-  !define MULTIUSER_INSTALLMODE_INSTDIR "${PRODUCTNAME}"
-  !define MULTIUSER_INSTALLMODE_COMMANDLINE
-  !if "${ARCH}" == "x64"
-    !define MULTIUSER_USE_PROGRAMFILES64
-  !else if "${ARCH}" == "arm64"
-    !define MULTIUSER_USE_PROGRAMFILES64
-  !endif
-  !define MULTIUSER_INSTALLMODE_DEFAULT_REGISTRY_KEY "${UNINSTKEY}"
-  !define MULTIUSER_INSTALLMODE_DEFAULT_REGISTRY_VALUENAME "CurrentUser"
-  !define MULTIUSER_INSTALLMODEPAGE_SHOWUSERNAME
-  !define MULTIUSER_INSTALLMODE_FUNCTION RestorePreviousInstallLocation
-  !define MULTIUSER_EXECUTIONLEVEL Highest
-  !include MultiUser.nsh
-!endif
+; Identify older per-user installs in the original user's context. Only the
+; machine path requests elevation, and never takes a target from HKCU.
+RequestExecutionLevel user
 
 ; Installer icon
 !if "${INSTALLERICON}" != ""
@@ -200,12 +179,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !if "${LICENSE}" != ""
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
   !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
-!endif
-
-; 3. Install mode (if it is set to `both`)
-!if "${INSTALLMODE}" == "both"
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-  !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
@@ -530,6 +503,12 @@ LangString registrationMissing ${LANG_SIMPCHINESE} "找不到 AI Light 的安装
 LangString registrationMissing ${LANG_ENGLISH} "The registered installation could not be found. Run the full installation wizard."
 LangString wrongUninstaller ${LANG_SIMPCHINESE} "请从 Windows 的“已安装的应用”卸载已登记的 AI Light。"
 LangString wrongUninstaller ${LANG_ENGLISH} "Uninstall the registered copy of AI Light from Windows Installed apps."
+LangString elevationFailed ${LANG_SIMPCHINESE} "未获得管理员权限。请允许 Windows 用户帐户控制提示后重试。"
+LangString elevationFailed ${LANG_ENGLISH} "Administrator approval is required. Allow the Windows elevation prompt and try again."
+LangString legacyUserRequired ${LANG_SIMPCHINESE} "此版本原先按用户安装。请用原帐户正常打开安装包，在原目录升级。"
+LangString legacyUserRequired ${LANG_ENGLISH} "Open Setup normally as the original user to update this per-user installation."
+LangString invalidMachinePath ${LANG_SIMPCHINESE} "请选择本地固定磁盘上的程序目录。安装路径不能含有文件、链接或目录联接：$0"
+LangString invalidMachinePath ${LANG_ENGLISH} "Choose an application directory on a local fixed drive. The path cannot contain a file, link or junction: $0"
 
 ; Released NSIS packages record a quoted InstallLocation. The publisher key
 ; can survive an uninstall, so it alone cannot identify an active installation.
@@ -540,6 +519,94 @@ LangString wrongUninstaller ${LANG_ENGLISH} "Uninstall the registered copy of AI
     StrCpy $ExistingDirectory $ExistingDirectory -1 1
   ${EndIf}
 !macroend
+
+!macro DefineElevation PREFIX
+Function ${PREFIX}Elevate
+  ; $0 is the image and $1 its arguments. NSIS uses the 32-bit structure
+  ; layout even though the application it installs is x64.
+  System::Call '*(i 60, i 0x140, p $HWNDPARENT, w "runas", w r0, w r1, w "$SYSDIR", i 1, p 0, p 0, p 0, p 0, i 0, p 0, p 0) p .r2'
+  System::Call 'shell32::ShellExecuteExW(p r2) i .r3'
+  System::Call '*$2(i, i, p, p, p, p, p, i, p, p, p, p, i, p, p .r4)'
+  System::Free $2
+  ${If} $3 == 0
+  ${OrIf} $4 == 0
+    MessageBox MB_OK|MB_ICONSTOP "$(elevationFailed)" /SD IDOK
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+  System::Call 'kernel32::WaitForSingleObject(p r4, i -1) i .r3'
+  StrCpy $0 1
+  ${If} $3 == 0
+    System::Call 'kernel32::GetExitCodeProcess(p r4, *i .r0)'
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p r4)'
+  SetErrorLevel $0
+  Quit
+FunctionEnd
+!macroend
+!insertmacro DefineElevation ""
+!insertmacro DefineElevation "un."
+
+!macro DefineMachinePathCheck PREFIX
+Function ${PREFIX}CheckMachinePath
+  GetFullPathName $0 "$INSTDIR"
+  ${GetRoot} "$0" $1
+  StrCpy $1 "$1\"
+  System::Call 'kernel32::GetDriveTypeW(w r1) i .r2'
+  ${If} $2 == 3
+  ${AndIf} $0 != $1
+    ${Do}
+      System::Call 'kernel32::GetFileAttributesW(w r0) i .r2'
+      ${If} $2 != -1
+        IntOp $2 $2 & 0x410
+        ${If} $2 != 0x10
+          ${ExitDo}
+        ${EndIf}
+      ${EndIf}
+      ${GetParent} "$0" $0
+      ${If} "$0\" == $1
+        Return
+      ${EndIf}
+      ${If} $0 == ""
+        ${ExitDo}
+      ${EndIf}
+    ${Loop}
+  ${EndIf}
+  MessageBox MB_OK|MB_ICONSTOP "$(invalidMachinePath)" /SD IDOK
+  SetErrorLevel 1
+  Abort
+FunctionEnd
+!macroend
+!insertmacro DefineMachinePathCheck ""
+!insertmacro DefineMachinePathCheck "un."
+
+Function InitializeInstallScope
+  !insertmacro SetContext
+  !insertmacro ReadExistingDirectory
+  System::Call 'shell32::IsUserAnAdmin() i .r5'
+  ${If} $ExistingDirectory == ""
+    SetShellVarContext current
+    !insertmacro ReadExistingDirectory
+    ${If} $ExistingDirectory != ""
+      ${If} $5 != 0
+        MessageBox MB_OK|MB_ICONSTOP "$(legacyUserRequired)" /SD IDOK
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+      Return
+    ${EndIf}
+    SetShellVarContext all
+  ${EndIf}
+  ${If} $5 == 0
+    StrCpy $0 "$EXEPATH"
+    ${GetParameters} $1
+    ${If} $INSTDIR != "${PLACEHOLDER_INSTALL_DIR}"
+      StrCpy $1 "$1 /D=$INSTDIR"
+    ${EndIf}
+    Call Elevate
+  ${EndIf}
+  StrCpy $MachineInstall 1
+FunctionEnd
 
 Function SkipWelcomeOnUpgrade
   ${If} $InPlaceUpgrade = 1
@@ -592,8 +659,7 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
-  !insertmacro SetContext
-  !insertmacro ReadExistingDirectory
+  Call InitializeInstallScope
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     ${If} $ExistingDirectory == ""
       !insertmacro MUI_LANGDLL_DISPLAY
@@ -621,34 +687,15 @@ Function .onInit
   ${EndIf}
 
   ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
-    ; Set default install location
-    !if "${INSTALLMODE}" == "perMachine"
-      ${If} ${RunningX64}
-        !if "${ARCH}" == "x64"
-          StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
-        !else if "${ARCH}" == "arm64"
-          StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
-        !else
-          StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
-        !endif
-      ${Else}
-        StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
-      ${EndIf}
-    !else if "${INSTALLMODE}" == "currentUser"
-      StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
-    !endif
-
-    Call RestorePreviousInstallLocation
+    StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
   ${EndIf}
-
-
-  !if "${INSTALLMODE}" == "both"
-    !insertmacro MULTIUSER_INIT
-  !endif
 FunctionEnd
 
 
 Section EarlyChecks
+  ${If} $MachineInstall == 1
+    Call CheckMachinePath
+  ${EndIf}
   ; Abort silent installer if downgrades is disabled
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
@@ -675,6 +722,7 @@ Section WebView2
     ReadRegStr $4 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
   ${EndIf}
   ${If} $4 == ""
+  ${AndIf} $MachineInstall != 1
     ReadRegStr $4 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
   ${EndIf}
 
@@ -699,10 +747,10 @@ Section WebView2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
+        InitPluginsDir
+        File "/oname=$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
       !endif
 
@@ -719,7 +767,7 @@ Section WebView2
       install_webview2:
         DetailPrint "$(installingWebview2)"
         ; $6 holds the path to the webview2 installer
-        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
+        ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1
         ${If} $1 = 0
           DetailPrint "$(webview2InstallSuccess)"
         ${Else}
@@ -740,6 +788,7 @@ Section WebView2
             ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\EdgeUpdate" "path"
           ${EndIf}
           ${If} $R1 == ""
+          ${AndIf} $MachineInstall != 1
             ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate" "path"
           ${EndIf}
           ${If} $R1 != ""
@@ -804,12 +853,6 @@ Section Install
 
   ; Save $INSTDIR in registry for future installations
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
-
-  !if "${INSTALLMODE}" == "both"
-    ; Save install mode to be selected by default for the next installation such as updating
-    ; or when uninstalling
-    WriteRegStr SHCTX "${UNINSTKEY}" $MultiUser.InstallMode 1
-  !endif
 
   ; Remove old main binary if it doesn't match new main binary name
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
@@ -880,18 +923,22 @@ FunctionEnd
 
 Function un.onInit
   !insertmacro SetContext
-
-  !if "${INSTALLMODE}" == "both"
-    !insertmacro MULTIUSER_UNINIT
-  !endif
-
-  !insertmacro MUI_UNGETLANGUAGE
-
   !insertmacro ReadExistingDirectory
   ${If} $ExistingDirectory != ""
     GetFullPathName $ExistingDirectory "$ExistingDirectory"
   ${EndIf}
   GetFullPathName $0 "$INSTDIR"
+  ${If} $ExistingDirectory == $0
+    StrCpy $MachineInstall 1
+  ${Else}
+    SetShellVarContext current
+    !insertmacro ReadExistingDirectory
+    ${If} $ExistingDirectory != ""
+      GetFullPathName $ExistingDirectory "$ExistingDirectory"
+    ${EndIf}
+    GetFullPathName $0 "$INSTDIR"
+  ${EndIf}
+  !insertmacro MUI_UNGETLANGUAGE
   ${If} $ExistingDirectory == ""
   ${OrIf} $ExistingDirectory != $0
     MessageBox MB_OK|MB_ICONSTOP "$(wrongUninstaller)" /SD IDOK
@@ -907,6 +954,24 @@ Function un.onInit
   ${GetOptions} $CMDLINE "/UPDATE" $UpdateMode
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
+  ${EndIf}
+  ${If} $MachineInstall == 1
+    Call un.CheckMachinePath
+    System::Call 'shell32::IsUserAnAdmin() i .r2'
+    ${If} $2 == 0
+      StrCpy $0 "$INSTDIR\uninstall.exe"
+      StrCpy $1 ""
+      ${If} ${Silent}
+        StrCpy $1 "/S"
+      ${EndIf}
+      ${If} $PassiveMode == 1
+        StrCpy $1 "$1 /P"
+      ${EndIf}
+      ${If} $UpdateMode == 1
+        StrCpy $1 "$1 /UPDATE"
+      ${EndIf}
+      Call un.Elevate
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 
@@ -986,13 +1051,7 @@ Section Uninstall
   ${EndIf}
 
   ; Remove registry information for add/remove programs
-  !if "${INSTALLMODE}" == "both"
-    DeleteRegKey SHCTX "${UNINSTKEY}"
-  !else if "${INSTALLMODE}" == "perMachine"
-    DeleteRegKey HKLM "${UNINSTKEY}"
-  !else
-    DeleteRegKey HKCU "${UNINSTKEY}"
-  !endif
+  DeleteRegKey SHCTX "${UNINSTKEY}"
 
   ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
   ; This ensures the program does not launch automatically after uninstallation if it exists.
@@ -1030,12 +1089,6 @@ Section Uninstall
     SetAutoClose true
   ${EndIf}
 SectionEnd
-
-Function RestorePreviousInstallLocation
-  ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-  StrCmp $4 "" +2 0
-    StrCpy $INSTDIR $4
-FunctionEnd
 
 Function Skip
   Abort
